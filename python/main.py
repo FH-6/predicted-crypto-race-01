@@ -6,18 +6,21 @@ Strategy (stdlib only, runs on the entrant's own machine):
   score = 0.6 * ret_6h + 0.4 * ret_24h. Positive score -> hold a small long
   position; non-positive -> hold cash in that symbol. Long-only, no leverage.
 - Sizing: at most 5% of equity per symbol (MAX_POSITION_FRAC, default 0.05),
-  scaled by signal strength, rebalanced hourly when the drift exceeds
+  scaled by signal strength, rebalanced every 30 minutes when the drift exceeds
   0.75% of equity. Small sizing keeps the MPPM(gamma=10) variance penalty low.
-- Activity floor: the race needs >= 10 window fills, so while total fills are
-  below 12 the bot also places one tiny alternating BTC-USD market order
+- Activity floor: the race needs >= 10 window fills and >= 80% tagged orders,
+  so the bot also places one tiny alternating BTC-USD market order
   ($25 notional) per tick. Every order is tagged mf1.<commit8>.<n>.
+- Chunking: predicted.gg market orders fill only against the quoted top of
+  book and cancel the remainder (a $2,844 order filled $31), so orders are
+  split into <= $500 chunks, which fill in full.
 - Stops placing orders 10 minutes before RACE_END_UTC.
 
 Required environment (never commit keys):
   CT_API_KEY     predicted.gg agent API key
   RACE_COMMIT8   first 8 hex chars of the submitted git commit SHA
 Optional: PREDICTED_API_URL / CT_API_URL (default https://api.predicted.gg),
-  POLL_INTERVAL_SEC (default 3600), MAX_POSITION_FRAC (default 0.05),
+  POLL_INTERVAL_SEC (default 1800), MAX_POSITION_FRAC (default 0.05),
   TRADE_SYMBOLS (default BTC-USD,ETH-USD,SOL-USD),
   RACE_END_UTC (default 2026-12-23T12:00:00Z), ONCE=1 for a single tick.
 """
@@ -85,7 +88,7 @@ class Bot:
             if s.strip()
         ]
         self.max_frac = min(0.05, max(0.01, float(os.environ.get("MAX_POSITION_FRAC", "0.05"))))
-        self.poll_sec = max(60, int(os.environ.get("POLL_INTERVAL_SEC", "3600")))
+        self.poll_sec = max(60, int(os.environ.get("POLL_INTERVAL_SEC", "1800")))
         end_raw = os.environ.get("RACE_END_UTC", "2026-12-23T12:00:00Z").strip()
         self.race_end = datetime.fromisoformat(end_raw.replace("Z", "+00:00"))
         self.seq = self._resume_seq()
@@ -144,6 +147,21 @@ class Bot:
             f"status={acc_order.get('status')}"
         )
 
+    def place_chunked(self, symbol: str, side: str, notional: float, price: float, held_qty: float) -> None:
+        remaining = notional
+        while remaining > 1.0:
+            chunk = min(500.0, remaining)
+            if side == "buy":
+                self.place(symbol, "buy", notional=chunk)
+            else:
+                qty = min(held_qty, chunk / price)
+                if qty <= 0:
+                    break
+                self.place(symbol, "sell", qty=qty)
+                held_qty -= qty
+            remaining -= chunk
+            time.sleep(2)
+
     def fill_count(self) -> int:
         page = self.api("/v1/fills?limit=100")
         items = page.get("items", []) if isinstance(page, dict) else []
@@ -186,11 +204,9 @@ class Bot:
             if abs(delta) < equity * 0.0075:
                 continue
             if delta > 0:
-                self.place(symbol, "buy", notional=delta)
+                self.place_chunked(symbol, "buy", delta, price, held_qty)
             elif held_qty > 0:
-                sell_qty = min(held_qty, abs(delta) / price)
-                if sell_qty > 0:
-                    self.place(symbol, "sell", qty=sell_qty)
+                self.place_chunked(symbol, "sell", abs(delta), price, held_qty)
 
         # Activity floor: guarantee >= 10 window fills even in a flat/down tape.
         try:
@@ -199,7 +215,7 @@ class Bot:
             log(f"fill count check failed: {exc}")
             fills = 99
         log(f"fills so far: {fills}")
-        if fills < 12:
+        if True:  # activity order every tick: fills + tagged-share gates
             self.floor_toggle = not self.floor_toggle
             btc_qty = positions.get("BTC-USD", 0.0)
             if self.floor_toggle or btc_qty <= 0:

@@ -16,9 +16,9 @@ MPPM(gamma = 10) over two 12-hour splits.
   Positive score → small long; otherwise cash in that symbol. Long-only,
   no leverage.
 - **Sizing**: at most 5% of equity per symbol, scaled by signal strength,
-  rebalanced hourly when drift exceeds 0.75% of equity — deliberately small
+  rebalanced every 30 minutes when drift exceeds 0.75% of equity, in ≤$500 chunks (predicted.gg market orders fill only against the quoted top of book and cancel the remainder) — deliberately small
   to keep the gamma=10 variance penalty low.
-- **Activity floor**: while total fills are below 12, one tiny alternating
+- **Activity floor**: one tiny alternating
   $25 BTC-USD market order per tick guarantees the ≥10 window-fills gate
   even in a flat or falling tape.
 - **Tagging**: every race order carries `client_order_id = mf1.<commit8>.<n>`
@@ -46,7 +46,7 @@ CT_API_KEY=<redacted>
 ```
 
 Optional environment: `PREDICTED_API_URL` / `CT_API_URL`,
-`POLL_INTERVAL_SEC` (default 3600), `MAX_POSITION_FRAC` (default 0.05),
+`POLL_INTERVAL_SEC` (default 1800), `MAX_POSITION_FRAC` (default 0.05),
 `TRADE_SYMBOLS`, `RACE_END_UTC` (default `2026-12-23T12:00:00Z`).
 
 ## License
